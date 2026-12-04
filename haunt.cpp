@@ -16,9 +16,12 @@
 //   * the loser's moves are never logged. The loser only shows up as "enemy"
 //     pieces on the board, from the winner's point of view.
 //
-// Two files are written:
-//   * the SAMPLES file (different on every run): the dynamic part.
-//   * the SCHEMA file  (identical on every run): the static part.
+// Up to two files are written:
+//   * the SAMPLES file (different on every run): the dynamic part. Always
+//     written.
+//   * the SCHEMA file  (identical on every run): the static part. OPTIONAL:
+//     it is only written when "schema_file" is given in the input file, and
+//     skipped when that field is missing or null.
 //
 // The samples file is meant to be used with PhantomX-learner in offline mode.
 //
@@ -32,7 +35,8 @@
 //  -Wall -Wextra turn on helpful compiler warnings.)
 //
 //
-// THE INPUT FILE (one flat JSON object, strings and numbers only)
+// THE INPUT FILE (one flat JSON object, strings and numbers only; null is
+// also accepted, but only for "schema_file")
 // ---------------------------------------------------------------
 //   {
 //     "decay_rate":    0.5,              required, number in [0, 1]
@@ -40,7 +44,8 @@
 //     "num_samples":   10000,            required, whole number >= 1
 //     "max_games":     100000,           optional, whole number >= 1, default: no limit
 //     "samples_file":  "samples.json",   required, where the samples are written
-//     "schema_file":   "schema.json"     required, where the schema is written
+//     "schema_file":   "schema.json"     optional, where the schema is written;
+//                                        missing or null = no schema file
 //   }
 //
 //   decay_rate     How fast certainty fades into the past. The winner's last
@@ -56,6 +61,12 @@
 //                  (0 is never above the threshold). Because the threshold is
 //                  below 1, the winning move (certainty 1) is always kept.
 //   num_samples    Exactly this many samples end up in the samples file.
+//   schema_file    Where to write the (constant) schema. If the field is left
+//                  out, or its value is null, no schema file is written and
+//                  the run continues normally. An empty string "" is NOT the
+//                  same as null: it is reported as an error, because it is
+//                  most likely a mistake. It must also be a different file
+//                  from samples_file.
 //   max_games      Safety cap on the total number of games played (draws
 //                  count too). If it is reached before num_samples samples
 //                  exist, whatever was collected is still written, an error
@@ -216,11 +227,12 @@ std::string label_for(int square) {
 // It is strict: anything it does not understand is reported as an error with
 // the line and column where the problem is.
 
-// One value from the input file: either a string or a number.
+// One value from the input file: a string, a number, or null.
 struct JsonValue {
-    bool is_string = false;  // true: the value is a string, false: a number
+    bool is_null = false;    // true: the value is the JSON literal null
+    bool is_string = false;  // true: the value is a string (when is_null is false)
     std::string text;        // the string itself (only used when is_string is true)
-    double number = 0.0;     // the number itself (only used when is_string is false)
+    double number = 0.0;     // the number itself (only used for numbers)
 };
 
 // All fields of the input object: field name -> value.
@@ -446,9 +458,10 @@ private:
     // True for the characters '0' to '9'.
     static bool is_digit(char c) { return c >= '0' && c <= '9'; }
 
-    // Parses one value: a string or a number. Anything else (true, false,
-    // null, arrays, nested objects) is rejected, because the input file never
-    // needs them.
+    // Parses one value: a string, a number or null. Anything else (true,
+    // false, arrays, nested objects) is rejected, because the input file never
+    // needs them. Whether a null is acceptable for a particular field is
+    // decided later, by the code that reads that field.
     JsonValue parse_value() {
         if (at_end()) {
             fail("the file ended where a value was expected");
@@ -460,8 +473,12 @@ private:
             value.text = parse_string();
         } else if (c == '-' || is_digit(c)) {
             value.number = parse_number();
+        } else if (text_.compare(pos_, 4, "null") == 0) {
+            // compare() returns 0 when the next four characters are "null".
+            value.is_null = true;
+            pos_ += 4;
         } else {
-            fail("only strings and numbers are supported as values");
+            fail("only strings, numbers and null are supported as values");
         }
         return value;
     }
@@ -477,7 +494,8 @@ struct Settings {
     bool has_max_games = false;        // true if the file contains "max_games"
     std::uint64_t max_games = 0;       // only meaningful when has_max_games is true
     std::string samples_file;          // path of the samples output
-    std::string schema_file;           // path of the schema output
+    bool has_schema_file = false;      // false: schema_file missing or null, skip the schema
+    std::string schema_file;           // path of the schema output (only used when has_schema_file)
 };
 
 // Reads a number field from the parsed input.
@@ -493,6 +511,10 @@ double get_number(const Fields& fields, const std::string& key, bool required,
         }
         return fallback;
     }
+    if (it->second.is_null) {
+        throw std::runtime_error("the field \"" + key +
+                                 "\" must be a number, but null was given");
+    }
     if (it->second.is_string) {
         throw std::runtime_error("the field \"" + key +
                                  "\" must be a number, but a string was given");
@@ -506,6 +528,10 @@ std::string get_string(const Fields& fields, const std::string& key) {
     if (it == fields.end()) {
         throw std::runtime_error("missing required field \"" + key + "\"");
     }
+    if (it->second.is_null) {
+        throw std::runtime_error("the field \"" + key +
+                                 "\" must be a string, but null was given");
+    }
     if (!it->second.is_string) {
         throw std::runtime_error("the field \"" + key +
                                  "\" must be a string, but a number was given");
@@ -514,6 +540,22 @@ std::string get_string(const Fields& fields, const std::string& key) {
         throw std::runtime_error("the field \"" + key + "\" must not be empty");
     }
     return it->second.text;
+}
+
+// Reads an OPTIONAL string field from the parsed input.
+//   * Missing field or null value: returns false (the caller skips whatever
+//     the field would have enabled) and leaves "out" untouched.
+//   * A string: stored in "out" and true is returned. As for required
+//     strings, an empty string is an error.
+//   * Anything else (a number): an error.
+bool get_optional_string(const Fields& fields, const std::string& key,
+                         std::string& out) {
+    const auto it = fields.find(key);
+    if (it == fields.end() || it->second.is_null) {
+        return false;
+    }
+    out = get_string(fields, key);  // reuses the checks for strings
+    return true;
 }
 
 // Turns a number from the file into a count. It must be a whole number
@@ -608,11 +650,15 @@ Settings load_settings(const std::string& path) {
             to_count(get_number(fields, "max_games", true, 0.0), "max_games");
     }
 
-    // The two output file names: required, non-empty, and not the same file
-    // (otherwise one would overwrite the other).
+    // samples_file: required and non-empty.
     settings.samples_file = get_string(fields, "samples_file");
-    settings.schema_file = get_string(fields, "schema_file");
-    if (settings.samples_file == settings.schema_file) {
+
+    // schema_file: optional. When it is missing or null, no schema is written.
+    // When it is given it must differ from samples_file (otherwise one file
+    // would overwrite the other).
+    settings.has_schema_file =
+        get_optional_string(fields, "schema_file", settings.schema_file);
+    if (settings.has_schema_file && settings.samples_file == settings.schema_file) {
         throw std::runtime_error(
             "\"samples_file\" and \"schema_file\" must be different files");
     }
@@ -1019,9 +1065,12 @@ int run(const std::string& input_path) {
         std::clog << "no limit\n";
     }
     std::clog << "[info]   samples_file       = " << settings.samples_file << "\n"
-              << "[info]   schema_file        = " << settings.schema_file << "\n";
+              << "[info]   schema_file        = "
+              << (settings.has_schema_file ? settings.schema_file
+                                           : std::string("(none, schema skipped)"))
+              << "\n";
 
-    // ---- 2. Open both output files before doing any work -------------------
+    // ---- 2. Open the output files before doing any work ---------------------
     // So a wrong path is reported immediately, not after a long run.
     // std::ios::trunc means "if the file already exists, empty it first".
     std::ofstream samples_out(settings.samples_file, std::ios::out | std::ios::trunc);
@@ -1030,21 +1079,32 @@ int run(const std::string& input_path) {
                   << "' for writing\n";
         return 1;
     }
-    std::ofstream schema_out(settings.schema_file, std::ios::out | std::ios::trunc);
-    if (!schema_out) {
-        std::cerr << "[error] cannot open '" << settings.schema_file
-                  << "' for writing\n";
-        return 1;
+
+    // The schema file is only opened when one was asked for. A path that is
+    // given but cannot be opened is still an error (it is most likely a typo
+    // in the path, and silently skipping it would hide that).
+    std::ofstream schema_out;
+    if (settings.has_schema_file) {
+        schema_out.open(settings.schema_file, std::ios::out | std::ios::trunc);
+        if (!schema_out) {
+            std::cerr << "[error] cannot open '" << settings.schema_file
+                      << "' for writing\n";
+            return 1;
+        }
     }
 
-    // ---- 3. Write the schema (it is constant) ------------------------------
-    write_schema(schema_out);
-    schema_out.close();  // close() flushes everything to disk
-    if (!schema_out) {   // a stream converts to false if any write failed
-        std::cerr << "[error] failed while writing '" << settings.schema_file << "'\n";
-        return 1;
+    // ---- 3. Write the schema (it is constant), if one was asked for --------
+    if (settings.has_schema_file) {
+        write_schema(schema_out);
+        schema_out.close();  // close() flushes everything to disk
+        if (!schema_out) {   // a stream converts to false if any write failed
+            std::cerr << "[error] failed while writing '" << settings.schema_file << "'\n";
+            return 1;
+        }
+        std::clog << "[info] schema written to '" << settings.schema_file << "'\n";
+    } else {
+        std::clog << "[info] no schema_file given, schema file skipped\n";
     }
-    std::clog << "[info] schema written to '" << settings.schema_file << "'\n";
 
     // ---- 4. Set up the random number generator -----------------------------
     // std::mt19937_64 is a high quality pseudo-random generator (the
@@ -1174,7 +1234,10 @@ int run(const std::string& input_path) {
               << "time                  : " << format_number(std::round(seconds * 1000.0) / 1000.0)
               << " s\n"
               << "samples file          : " << settings.samples_file << "\n"
-              << "schema file           : " << settings.schema_file << "\n";
+              << "schema file           : "
+              << (settings.has_schema_file ? settings.schema_file
+                                           : std::string("(skipped)"))
+              << "\n";
 
     return cap_reached ? 2 : 0;
 }

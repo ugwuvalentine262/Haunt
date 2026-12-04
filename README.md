@@ -3,7 +3,8 @@
 Haunt is a tic-tac-toe **self-play data generator** for
 [PhantomX](#relationship-to-phantomx). Two agents play random games against
 each other, and the moves of the **winning** agent are turned into training
-samples, together with a constant schema file that describes the attributes.
+samples, optionally together with a constant schema file that describes the
+attributes.
 
 - Neither agent has a strategy: each picks an empty square uniformly at random.
 - The agent that moves first is also chosen at random for every game.
@@ -163,7 +164,7 @@ A single flat JSON object containing only strings and numbers:
 | `num_samples` | yes | whole number >= 1 | Exactly this many samples are written |
 | `max_games` | no (default: no limit) | whole number >= 1 | Safety cap on the total number of games played (draws count too) |
 | `samples_file` | yes | string | Where the samples are written |
-| `schema_file` | yes | string | Where the schema is written |
+| `schema_file` | no | string or `null` | Where the schema is written. If the field is missing or `null`, no schema file is written and the run continues normally. An empty string is an error, and the path must differ from `samples_file` |
 
 **Certainty.** The winner's last move has certainty `1`, the winner's
 previous move has `decay_rate`, the one before that `decay_rate^2`, and so on.
@@ -188,6 +189,18 @@ platform) containing:
 }
 ```
 
+To skip the schema file, either leave out the `schema_file` line or set it to
+`null`:
+
+```json
+{
+  "decay_rate": 0.5,
+  "num_samples": 10000,
+  "samples_file": "samples.json",
+  "schema_file": null
+}
+```
+
 Then run `haunt input.json`. Relative paths in the file are relative to the
 folder you run the program from. Use forward slashes (`/`) in paths inside
 JSON; they work on Windows too, whereas a backslash would need to be written
@@ -195,10 +208,11 @@ as `\\`.
 
 ## Output
 
-Two files are produced:
+Up to two files are produced:
 
-- **Samples file**: different on every run (the dynamic part).
-- **Schema file**: identical on every run (the static part).
+- **Samples file**: different on every run (the dynamic part). Always written.
+- **Schema file**: identical on every run (the static part). Optional: only
+  written when `schema_file` is given in the input file.
 
 ### Samples file
 
@@ -241,6 +255,12 @@ The sample is `[certainty, ["square_3"], [2, 4, 6, 9, 14, 16, 18, 21, 24]]`.
 
 ### Schema file
 
+Only written when `schema_file` is set (see the input options above). The
+console log says `schema file skipped` and the final summary shows
+`(skipped)` when it is not. A schema path that is given but cannot be written
+(for example, the folder does not exist) is still an error, so a typo is not
+silently ignored.
+
 A JSON object with three parts, written the same way on every run:
 
 - `x`: named groups of attribute indices (`row_1`..`row_3`, `not_row_1`..`not_row_3`,
@@ -271,7 +291,9 @@ Unix shells).
 ## Relationship to PhantomX
 
 The samples file is meant to be used with **PhantomX-learner in offline
-mode**, with the schema file describing the attributes.
+mode**, with the schema file describing the attributes. The schema is constant,
+so you only need to generate it once; later runs can omit `schema_file` (or set
+it to `null`) and keep using the schema you already have.
 
 ## Project layout
 
