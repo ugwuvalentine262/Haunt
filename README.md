@@ -148,7 +148,7 @@ A single flat JSON object containing only strings and numbers:
 ```json
 {
   "decay_rate":    0.5,
-  "min_certainty": 0.1,
+  "certainty_threshold": 0.1,
   "num_samples":   10000,
   "max_games":     100000,
   "samples_file":  "samples.json",
@@ -159,7 +159,7 @@ A single flat JSON object containing only strings and numbers:
 | Key | Required | Type / range | Meaning |
 |-----|----------|--------------|---------|
 | `decay_rate` | yes | number in [0, 1] | How fast certainty fades into the past (see below) |
-| `min_certainty` | no (default `0`) | number in [0, 1) | Samples with certainty below this value are discarded. A certainty of exactly 0 is always discarded |
+| `certainty_threshold` | no (default `0`) | number in [0, 1) | Samples with a certainty **less than or equal to** this value are discarded; only samples strictly above it are kept. Since the threshold is never negative, a certainty of exactly 0 is always discarded |
 | `num_samples` | yes | whole number >= 1 | Exactly this many samples are written |
 | `max_games` | no (default: no limit) | whole number >= 1 | Safety cap on the total number of games played (draws count too) |
 | `samples_file` | yes | string | Where the samples are written |
@@ -168,6 +168,11 @@ A single flat JSON object containing only strings and numbers:
 **Certainty.** The winner's last move has certainty `1`, the winner's
 previous move has `decay_rate`, the one before that `decay_rate^2`, and so on.
 Only the winner's moves are counted; the loser's moves in between are skipped.
+
+**Threshold example.** With `decay_rate` 0.5 the certainties are 1, 0.5, 0.25,
+0.125, ... A `certainty_threshold` of `0.25` keeps 1 and 0.5 and discards 0.25
+and everything below it (the comparison is "less than or equal to"). With the
+default threshold of `0`, only certainties of exactly 0 are discarded.
 
 ### Quick example
 
@@ -296,5 +301,12 @@ won game into samples, writing the output files, and statistics plus `main`.
 - **Windows: no compiler found**: install Visual Studio Build Tools (the
   "Desktop development with C++" workload) or MinGW-w64, then use a fresh
   terminal.
-- **Exit code 2**: raise `max_games`, or lower `min_certainty`, so enough
+- **Termux / Android: the smoke test says "permission denied"**: the project
+  is probably in shared storage (`/storage/emulated/0/...` or
+  `~/storage/shared/...`), where Android does not allow running programs. The
+  program compiles but cannot start. Build inside Termux's home folder
+  instead: `make check BUILD_DIR=$HOME/haunt-build` (or
+  `cmake -DBUILD_DIR=$HOME/haunt-build -P build.cmake`). The same applies to
+  any folder mounted without permission to execute files (`noexec`).
+- **Exit code 2**: raise `max_games`, or lower `certainty_threshold`, so enough
   samples can be collected.

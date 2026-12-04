@@ -36,7 +36,7 @@
 // ---------------------------------------------------------------
 //   {
 //     "decay_rate":    0.5,              required, number in [0, 1]
-//     "min_certainty": 0.1,              optional, number in [0, 1), default 0
+//     "certainty_threshold": 0.1,        optional, number in [0, 1), default 0
 //     "num_samples":   10000,            required, whole number >= 1
 //     "max_games":     100000,           optional, whole number >= 1, default: no limit
 //     "samples_file":  "samples.json",   required, where the samples are written
@@ -48,8 +48,13 @@
 //                  certainty decay_rate, the one before that decay_rate^2,
 //                  and so on. (Only the winner's moves are counted, the
 //                  loser's moves in between are skipped.)
-//   min_certainty  Samples whose certainty is below this value are discarded.
-//                  A sample with a certainty of exactly 0 is ALWAYS discarded.
+//   certainty_threshold
+//                  Samples whose certainty is LESS THAN OR EQUAL TO this value
+//                  are discarded; only samples with a certainty strictly above
+//                  it are kept. Because the threshold is never negative, a
+//                  sample with a certainty of exactly 0 is ALWAYS discarded
+//                  (0 is never above the threshold). Because the threshold is
+//                  below 1, the winning move (certainty 1) is always kept.
 //   num_samples    Exactly this many samples end up in the samples file.
 //   max_games      Safety cap on the total number of games played (draws
 //                  count too). If it is reached before num_samples samples
@@ -467,7 +472,7 @@ private:
 // the raw JSON.
 struct Settings {
     double decay_rate = 0.0;           // see "THE INPUT FILE" at the top
-    double min_certainty = 0.0;        // optional in the file, default 0
+    double certainty_threshold = 0.0;  // optional in the file, default 0
     std::uint64_t num_samples = 0;     // how many samples to generate
     bool has_max_games = false;        // true if the file contains "max_games"
     std::uint64_t max_games = 0;       // only meaningful when has_max_games is true
@@ -554,7 +559,7 @@ Settings load_settings(const std::string& path) {
     // An unknown key is most likely a typo (for example "decay_rte"), and the
     // program would otherwise silently ignore it. A warning is printed, but
     // the program carries on.
-    static const char* const known_keys[] = {"decay_rate",   "min_certainty",
+    static const char* const known_keys[] = {"decay_rate",   "certainty_threshold",
                                              "num_samples",  "max_games",
                                              "samples_file", "schema_file"};
     for (const auto& field : fields) {
@@ -581,14 +586,15 @@ Settings load_settings(const std::string& path) {
             format_number(settings.decay_rate));
     }
 
-    // min_certainty: optional (default 0), at least 0 and strictly below 1.
-    // It must stay below 1 because the winning move always has certainty 1;
-    // with a limit of 1 or more, that sample could be rejected too.
-    settings.min_certainty = get_number(fields, "min_certainty", false, 0.0);
-    if (settings.min_certainty < 0.0 || settings.min_certainty >= 1.0) {
+    // certainty_threshold: optional (default 0), at least 0 and strictly below 1.
+    // Samples with a certainty less than or equal to it are discarded. It must
+    // stay below 1 because the winning move always has certainty 1; with a
+    // threshold of 1 or more, that sample would be discarded too.
+    settings.certainty_threshold = get_number(fields, "certainty_threshold", false, 0.0);
+    if (settings.certainty_threshold < 0.0 || settings.certainty_threshold >= 1.0) {
         throw std::runtime_error(
-            "\"min_certainty\" must be at least 0 and less than 1, got " +
-            format_number(settings.min_certainty));
+            "\"certainty_threshold\" must be at least 0 and less than 1, got " +
+            format_number(settings.certainty_threshold));
     }
 
     // num_samples: required, a whole number >= 1.
@@ -759,7 +765,8 @@ Sample encode_sample(const Move& move, int winner, double certainty) {
 //
 // Walking backwards from the winning move, the certainty starts at 1 and is
 // multiplied by decay_rate after every winner move. A sample is dropped when
-// its certainty is 0 or below min_certainty; every dropped sample is counted
+// its certainty is less than or equal to certainty_threshold (so a certainty
+// of 0 is always dropped); every dropped sample is counted
 // in "discarded" (which is passed by reference, so the caller sees the count).
 //
 // Example with decay_rate = 0.5 and a winner who made 3 moves:
@@ -768,7 +775,7 @@ Sample encode_sample(const Move& move, int winner, double certainty) {
 //     the first winner move     certainty 0.25
 // The loser's moves in between are skipped and do not use up any decay.
 std::vector<Sample> make_samples(const GameResult& game, double decay_rate,
-                                 double min_certainty,
+                                 double certainty_threshold,
                                  std::uint64_t& discarded) {
     std::vector<Sample> kept;
     double certainty = 1.0;
@@ -781,10 +788,12 @@ std::vector<Sample> make_samples(const GameResult& game, double decay_rate,
             continue;  // the loser's moves are never logged
         }
 
-        // Keep the sample only if its certainty is above 0 AND at least
-        // min_certainty. The "> 0" part matters when min_certainty is 0 or
-        // decay_rate is 0, where certainties of exactly 0 appear.
-        if (certainty > 0.0 && certainty >= min_certainty) {
+        // Keep the sample only if its certainty is strictly above the
+        // threshold; anything less than or equal to it is discarded. The
+        // threshold is never negative, so this single test also discards every
+        // certainty of exactly 0 (which appears when decay_rate is 0, or
+        // after many decays), even when the threshold itself is 0.
+        if (certainty > certainty_threshold) {
             kept.push_back(encode_sample(move, game.winner, certainty));
         } else {
             ++discarded;
@@ -967,7 +976,7 @@ struct Stats {
     std::uint64_t wins_by_first_mover = 0;
     std::uint64_t wins_by_second_mover = 0;
     std::uint64_t samples_written = 0;
-    std::uint64_t discarded_by_certainty = 0;  // dropped: certainty 0 or too low
+    std::uint64_t discarded_by_certainty = 0;  // dropped: certainty <= threshold
     std::uint64_t truncated = 0;               // dropped: dataset was already full
 };
 
@@ -1000,17 +1009,17 @@ int run(const std::string& input_path) {
 
     // Echo the settings, so the log shows exactly what this run used.
     std::clog << "[info] settings:\n"
-              << "[info]   decay_rate    = " << format_number(settings.decay_rate) << "\n"
-              << "[info]   min_certainty = " << format_number(settings.min_certainty) << "\n"
-              << "[info]   num_samples   = " << settings.num_samples << "\n"
-              << "[info]   max_games     = ";
+              << "[info]   decay_rate          = " << format_number(settings.decay_rate) << "\n"
+              << "[info]   certainty_threshold = " << format_number(settings.certainty_threshold) << "\n"
+              << "[info]   num_samples         = " << settings.num_samples << "\n"
+              << "[info]   max_games           = ";
     if (settings.has_max_games) {
         std::clog << settings.max_games << "\n";
     } else {
         std::clog << "no limit\n";
     }
-    std::clog << "[info]   samples_file  = " << settings.samples_file << "\n"
-              << "[info]   schema_file   = " << settings.schema_file << "\n";
+    std::clog << "[info]   samples_file       = " << settings.samples_file << "\n"
+              << "[info]   schema_file        = " << settings.schema_file << "\n";
 
     // ---- 2. Open both output files before doing any work -------------------
     // So a wrong path is reported immediately, not after a long run.
@@ -1081,9 +1090,9 @@ int run(const std::string& input_path) {
             }
 
             // Turn the winner's moves into samples (certainty and the
-            // min_certainty filter are applied inside make_samples).
+            // certainty_threshold filter are applied inside make_samples).
             std::vector<Sample> samples =
-                make_samples(game, settings.decay_rate, settings.min_certainty,
+                make_samples(game, settings.decay_rate, settings.certainty_threshold,
                              stats.discarded_by_certainty);
 
             // The last game may produce more samples than are still needed.
@@ -1159,7 +1168,7 @@ int run(const std::string& input_path) {
               << "samples written       : " << stats.samples_written << " / "
               << settings.num_samples << "\n"
               << "samples discarded     : " << stats.discarded_by_certainty
-              << " (certainty 0 or below min_certainty)\n"
+              << " (certainty <= certainty_threshold)\n"
               << "samples cut at the end: " << stats.truncated
               << " (dataset was already full)\n"
               << "time                  : " << format_number(std::round(seconds * 1000.0) / 1000.0)

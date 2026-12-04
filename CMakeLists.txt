@@ -22,8 +22,9 @@
 # ("out-of-source build").
 # =============================================================================
 
-# Oldest CMake that understands everything used below (`cmake -E rm`, used by the Makefile, needs it). 3.17 (2020) is old
-# enough to be available almost everywhere and supports CXX_STANDARD 17.
+# Oldest CMake that understands everything used below (`cmake -E rm`, used by
+# the Makefile, needs 3.17). 3.17 (2020) is old enough to be available almost
+# everywhere and supports CXX_STANDARD 17.
 cmake_minimum_required(VERSION 3.17)
 
 # Name, version and language of the project. Declaring only CXX means CMake
