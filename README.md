@@ -323,12 +323,5 @@ won game into samples, writing the output files, and statistics plus `main`.
 - **Windows: no compiler found**: install Visual Studio Build Tools (the
   "Desktop development with C++" workload) or MinGW-w64, then use a fresh
   terminal.
-- **Termux / Android: the smoke test says "permission denied"**: the project
-  is probably in shared storage (`/storage/emulated/0/...` or
-  `~/storage/shared/...`), where Android does not allow running programs. The
-  program compiles but cannot start. Build inside Termux's home folder
-  instead: `make check BUILD_DIR=$HOME/haunt-build` (or
-  `cmake -DBUILD_DIR=$HOME/haunt-build -P build.cmake`). The same applies to
-  any folder mounted without permission to execute files (`noexec`).
 - **Exit code 2**: raise `max_games`, or lower `certainty_threshold`, so enough
   samples can be collected.
