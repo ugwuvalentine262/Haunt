@@ -295,22 +295,24 @@ silently ignored.
 
 A JSON object with four top-level fields, in this order:
 
+- `goal_id`: the `goal_id` from the input file, written as a plain JSON integer
+  (a `uint64`). It is the **first** field of the file.
 - `x`: named groups of attribute indices (`row_1`..`row_3`, `not_row_1`..`not_row_3`,
   `col_1`..`col_3`, `not_col_1`..`not_col_3`, `diag_1`, `diag_2`,
   `diag_1_not_col_1`, `diag_2_not_row_1`).
 - `y`: one entry per output square (`square_1`..`square_9`), each listing the
   attribute indices of that square.
 - `args`: the list of the nine square labels, in order.
-- `goal_id`: the `goal_id` from the input file, written as a plain JSON integer
-  (a `uint64`).
 
-Everything except `goal_id` is the same on every run. The end of a schema file
-looks like this (with `"goal_id": 1` in the input):
+Everything except `goal_id` is the same on every run. The start of a schema
+file looks like this (with `"goal_id": 1` in the input):
 
 ```json
-    "args": [["square_1", "square_2", "square_3", "square_4", "square_5", "square_6", "square_7", "square_8", "square_9"]],
-    "goal_id": 1
-}
+{
+    "goal_id": 1,
+    "x": {
+        "row_1": [0, 1, 2, 3, 4, 5, 6, 7, 8],
+        ...
 ```
 
 **Reading large ids.** `goal_id` can be larger than 2^53, which is the largest

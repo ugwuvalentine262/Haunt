@@ -133,14 +133,15 @@
 // Only written when "schema_file" is given. A JSON object with FOUR
 // top-level fields, in this order:
 //
+//   "goal_id"  the goal_id of the input file, written as a plain JSON integer
+//              (an unsigned 64-bit value, so it can be larger than 2^53;
+//              consumers that read JSON numbers as doubles must take care
+//              to read it as a 64-bit integer). It is deliberately the FIRST
+//              field, so it is the first thing a reader of the file sees.
 //   "x"        named groups of attribute indices (rows, columns, diagonals
 //              and combinations of them)
 //   "y"        for every square label, the attribute indices of that square
 //   "args"     the list of the nine square labels, in order
-//   "goal_id"  the goal_id of the input file, written as a plain JSON integer
-//              (an unsigned 64-bit value, so it can be larger than 2^53;
-//              consumers that read JSON numbers as doubles must take care
-//              to read it as a 64-bit integer)
 //
 // Everything except "goal_id" is the same on every run. "goal_id" is the only
 // part that depends on the input file, so two runs with the same goal_id
@@ -1058,14 +1059,15 @@ std::string array_text(const IndexSet& indices) {
 // this dataset belongs to. For a given goal_id the output is the same on every
 // run.
 //
+//   "goal_id" the goal_id from the input file, written as a plain unsigned
+//             integer. It is the FIRST field of the file, and the only part of
+//             the schema that comes from the input file; everything else is
+//             fixed.
 //   "x"       named groups of attribute indices (rows, columns, diagonals and
 //             combinations of them). Every group holds ALL three indices
 //             (empty, enemy, friend) of each square involved.
 //   "y"       for every label, the three indices of the square it names.
 //   "args"    the list of all labels.
-//   "goal_id" the goal_id from the input file, written as a plain unsigned
-//             integer. It is the only part of the schema that comes from the
-//             input file; everything else is fixed.
 //
 // The groups are computed from the squares instead of being typed in by hand,
 // so they can never disagree with the "3 * square + state" formula, and the
@@ -1115,8 +1117,15 @@ void write_schema(std::ostream& out, std::uint64_t goal_id) {
         {"diag_2_not_row_1", union_of(diag_2, not_row[0])},
     };
 
+    // ---- "goal_id" ------------------------------------------------------------
+    // The first field of the file. It is written as an integer: std::to_string
+    // on a uint64 prints every digit exactly (no scientific notation, no
+    // rounding), so the full range up to 18446744073709551615 round-trips.
+    // The comma after the value is needed because "x" follows it.
+    out << "{\n    \"goal_id\": " << std::to_string(goal_id) << ",\n";
+
     // ---- "x" ------------------------------------------------------------------
-    out << "{\n    \"x\": {\n";
+    out << "    \"x\": {\n";
     for (std::size_t i = 0; i < groups.size(); ++i) {
         // Every line ends with a comma except the last one (JSON does not
         // allow a comma after the last element).
@@ -1141,14 +1150,8 @@ void write_schema(std::ostream& out, std::uint64_t goal_id) {
         }
         out << "\"" << label_for(s) << "\"";
     }
-    out << "]],\n";
-
-    // ---- "goal_id" ------------------------------------------------------------
-    // Written as an integer: std::to_string on a uint64 prints every digit
-    // exactly (no scientific notation, no rounding), so the full range up to
-    // 18446744073709551615 round-trips. Note the comma written after "args"
-    // above: "goal_id" is now the last field, so it has no comma after it.
-    out << "    \"goal_id\": " << std::to_string(goal_id) << "\n}\n";
+    // "args" is now the last field, so there is no comma after it.
+    out << "]]\n}\n";
 }
 
 // =============================================================================
