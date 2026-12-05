@@ -19,9 +19,11 @@
 // Up to two files are written:
 //   * the SAMPLES file (different on every run): the dynamic part. Always
 //     written.
-//   * the SCHEMA file  (identical on every run): the static part. OPTIONAL:
-//     it is only written when "schema_file" is given in the input file, and
-//     skipped when that field is missing or null.
+//   * the SCHEMA file  (identical on every run that uses the same goal_id):
+//     the static part. It describes the attributes and carries the goal_id
+//     from the input file. OPTIONAL: it is only written when "schema_file"
+//     is given in the input file, and skipped when that field is missing or
+//     null.
 //
 // The samples file is meant to be used with PhantomX-learner in offline mode.
 //
@@ -39,6 +41,7 @@
 // also accepted, but only for "schema_file")
 // ---------------------------------------------------------------
 //   {
+//     "goal_id":       1,                required, whole number in [0, 2^64 - 1]
 //     "decay_rate":    0.5,              required, number in [0, 1]
 //     "certainty_threshold": 0.1,        optional, number in [0, 1), default 0
 //     "num_samples":   10000,            required, whole number >= 1
@@ -48,6 +51,21 @@
 //                                        missing or null = no schema file
 //   }
 //
+//   goal_id        MANDATORY. An unsigned 64-bit integer (uint64) that names
+//                  the goal this dataset is generated for. Haunt does not
+//                  interpret it: it only copies it, unchanged, into the
+//                  schema file (see "THE SCHEMA FILE" below), so that the
+//                  schema and the samples trained from it can be tied to one
+//                  goal. The accepted range is 0 to 18446744073709551615
+//                  (2^64 - 1), both included. It must be written as a plain
+//                  integer: no minus sign, no decimal point, no exponent
+//                  (so 7 is valid, while -7, 7.0 and 7e0 are errors) and no
+//                  quotes (a string "7" is an error). The value is read
+//                  exactly, digit for digit, NOT through a double, so even
+//                  values above 2^53 survive without rounding.
+//                  The field is required even when "schema_file" is left
+//                  out: the goal is part of every run's configuration, and
+//                  it is always echoed in the log.
 //   decay_rate     How fast certainty fades into the past. The winner's last
 //                  move has certainty 1. The winner's move before it has
 //                  certainty decay_rate, the one before that decay_rate^2,
@@ -61,7 +79,8 @@
 //                  (0 is never above the threshold). Because the threshold is
 //                  below 1, the winning move (certainty 1) is always kept.
 //   num_samples    Exactly this many samples end up in the samples file.
-//   schema_file    Where to write the (constant) schema. If the field is left
+//   schema_file    Where to write the schema (constant for a given goal_id,
+//                  see "THE SCHEMA FILE"). If the field is left
 //                  out, or its value is null, no schema file is written and
 //                  the run continues normally. An empty string "" is NOT the
 //                  same as null: it is reported as an error, because it is
@@ -107,6 +126,25 @@
 //                        squares 6, 7, 8 are empty -> 18, 21, 24
 //
 // so the sample is  [certainty, ["square_3"], [2, 4, 6, 9, 14, 16, 18, 21, 24]]
+//
+//
+// THE SCHEMA FILE
+// ---------------
+// Only written when "schema_file" is given. A JSON object with FOUR
+// top-level fields, in this order:
+//
+//   "x"        named groups of attribute indices (rows, columns, diagonals
+//              and combinations of them)
+//   "y"        for every square label, the attribute indices of that square
+//   "args"     the list of the nine square labels, in order
+//   "goal_id"  the goal_id of the input file, written as a plain JSON integer
+//              (an unsigned 64-bit value, so it can be larger than 2^53;
+//              consumers that read JSON numbers as doubles must take care
+//              to read it as a 64-bit integer)
+//
+// Everything except "goal_id" is the same on every run. "goal_id" is the only
+// part that depends on the input file, so two runs with the same goal_id
+// write byte-identical schema files.
 //
 //
 // EXIT CODES
@@ -233,6 +271,17 @@ struct JsonValue {
     bool is_string = false;  // true: the value is a string (when is_null is false)
     std::string text;        // the string itself (only used when is_string is true)
     double number = 0.0;     // the number itself (only used for numbers)
+
+    // Exact integer reading of the number. A double has only 53 bits of
+    // precision, so it cannot hold every uint64 (for example 2^64 - 1 would be
+    // rounded). For this reason the parser ALSO keeps an exact copy of the
+    // number whenever the number is written as a plain unsigned integer, i.e.
+    // digits only: no minus sign, no fraction, no exponent ("7" qualifies,
+    // while "-7", "7.0" and "7e0" do not). Fields that need an exact 64-bit
+    // integer (goal_id) read these two members instead of "number".
+    bool is_plain_uint = false;      // true: the token was digits only AND fits in a uint64
+    std::uint64_t uint_value = 0;    // the exact value (only valid when is_plain_uint is true)
+    bool is_uint_overflow = false;   // true: the token was digits only, but is larger than 2^64 - 1
 };
 
 // All fields of the input object: field name -> value.
@@ -396,11 +445,19 @@ private:
     // one digit), then an optional exponent (e or E, an optional sign and at
     // least one digit). So "0.5", "-3", "1e-2" and "12.5E+3" are valid, while
     // "05", ".5", "5." and "+5" are not.
-    double parse_number() {
+    //
+    // The result is stored in "value": value.number always receives the number
+    // as a double. In addition, when the token is a plain unsigned integer
+    // (digits only), the exact integer is stored in value.uint_value, so that
+    // 64-bit identifiers such as goal_id are not rounded by the double.
+    void parse_number(JsonValue& value) {
         const std::size_t start = pos_;
+        bool plain_integer = true;  // stays true only for "digits only" tokens
 
-        // Optional minus sign.
+        // Optional minus sign. A minus sign means the token is not an
+        // unsigned integer.
         if (!at_end() && text_[pos_] == '-') {
+            plain_integer = false;
             ++pos_;
         }
         if (at_end()) {
@@ -418,8 +475,10 @@ private:
             fail("invalid number");
         }
 
-        // Optional fraction.
+        // Optional fraction. A fraction means "not a plain integer", even for
+        // "7.0": the user is asked to write whole numbers without a dot.
         if (!at_end() && text_[pos_] == '.') {
+            plain_integer = false;
             ++pos_;
             if (at_end() || !is_digit(text_[pos_])) {
                 fail("a digit is required after the decimal point");
@@ -429,8 +488,9 @@ private:
             }
         }
 
-        // Optional exponent.
+        // Optional exponent. Likewise "not a plain integer", even for "7e0".
         if (!at_end() && (text_[pos_] == 'e' || text_[pos_] == 'E')) {
+            plain_integer = false;
             ++pos_;
             if (!at_end() && (text_[pos_] == '+' || text_[pos_] == '-')) {
                 ++pos_;
@@ -447,12 +507,39 @@ private:
         // strtod can convert it. A huge exponent such as 1e999 overflows to
         // infinity, which we reject.
         const std::string token = text_.substr(start, pos_ - start);
-        const double value = std::strtod(token.c_str(), nullptr);
-        if (!std::isfinite(value)) {
+        const double as_double = std::strtod(token.c_str(), nullptr);
+        if (!std::isfinite(as_double)) {
             pos_ = start;
             fail("the number \"" + token + "\" is out of range");
         }
-        return value;
+        value.number = as_double;
+
+        // Exact unsigned integer: convert the digits by hand, one at a time,
+        // checking before every step that the result still fits in 64 bits.
+        // (std::strtoull would also work, but the manual loop makes the
+        // overflow check explicit and independent of the platform.)
+        if (plain_integer) {
+            const std::uint64_t kMax = UINT64_MAX;  // 2^64 - 1 = 18446744073709551615
+            std::uint64_t exact = 0;
+            bool overflow = false;
+            for (const char digit_char : token) {
+                const std::uint64_t digit = static_cast<std::uint64_t>(digit_char - '0');
+                // exact * 10 + digit must not exceed kMax. Rearranged so that
+                // the check itself can never overflow:
+                //     exact <= (kMax - digit) / 10
+                if (exact > (kMax - digit) / 10) {
+                    overflow = true;
+                    break;
+                }
+                exact = exact * 10 + digit;
+            }
+            if (overflow) {
+                value.is_uint_overflow = true;
+            } else {
+                value.is_plain_uint = true;
+                value.uint_value = exact;
+            }
+        }
     }
 
     // True for the characters '0' to '9'.
@@ -472,7 +559,7 @@ private:
             value.is_string = true;
             value.text = parse_string();
         } else if (c == '-' || is_digit(c)) {
-            value.number = parse_number();
+            parse_number(value);
         } else if (text_.compare(pos_, 4, "null") == 0) {
             // compare() returns 0 when the next four characters are "null".
             value.is_null = true;
@@ -488,6 +575,7 @@ private:
 // checked. The rest of the program only ever looks at this struct, never at
 // the raw JSON.
 struct Settings {
+    std::uint64_t goal_id = 0;         // mandatory in the file; copied into the schema file
     double decay_rate = 0.0;           // see "THE INPUT FILE" at the top
     double certainty_threshold = 0.0;  // optional in the file, default 0
     std::uint64_t num_samples = 0;     // how many samples to generate
@@ -558,6 +646,42 @@ bool get_optional_string(const Fields& fields, const std::string& key,
     return true;
 }
 
+// Reads a REQUIRED unsigned 64-bit integer field (used for goal_id).
+//
+// Unlike get_number() this does not go through a double, because a double
+// cannot represent every 64-bit integer. It uses the exact value the parser
+// kept (JsonValue::uint_value) and accepts the full range 0 .. 2^64 - 1.
+// Every other kind of value is an error with a message that says what is wrong:
+//   * missing field                  -> "missing required field"
+//   * null or a string               -> wrong type
+//   * negative, fraction, exponent   -> "must be a whole number written as plain digits"
+//   * larger than 2^64 - 1           -> out of range
+std::uint64_t get_uint64(const Fields& fields, const std::string& key) {
+    const auto it = fields.find(key);
+    if (it == fields.end()) {
+        throw std::runtime_error("missing required field \"" + key + "\"");
+    }
+    const JsonValue& value = it->second;
+    if (value.is_null) {
+        throw std::runtime_error("the field \"" + key +
+                                 "\" must be an unsigned integer, but null was given");
+    }
+    if (value.is_string) {
+        throw std::runtime_error("the field \"" + key +
+                                 "\" must be an unsigned integer, but a string was given");
+    }
+    if (value.is_uint_overflow) {
+        throw std::runtime_error("the field \"" + key +
+                                 "\" is too large: the maximum is 18446744073709551615 (2^64 - 1)");
+    }
+    if (!value.is_plain_uint) {
+        throw std::runtime_error("the field \"" + key +
+                                 "\" must be a whole number between 0 and 18446744073709551615, "
+                                 "written as plain digits (no minus sign, decimal point or exponent)");
+    }
+    return value.uint_value;
+}
+
 // Turns a number from the file into a count. It must be a whole number
 // between 1 and 2^53 (above 2^53 a double can no longer represent every whole
 // number exactly, so larger values would silently be rounded).
@@ -601,7 +725,8 @@ Settings load_settings(const std::string& path) {
     // An unknown key is most likely a typo (for example "decay_rte"), and the
     // program would otherwise silently ignore it. A warning is printed, but
     // the program carries on.
-    static const char* const known_keys[] = {"decay_rate",   "certainty_threshold",
+    static const char* const known_keys[] = {"goal_id",      "decay_rate",
+                                             "certainty_threshold",
                                              "num_samples",  "max_games",
                                              "samples_file", "schema_file"};
     for (const auto& field : fields) {
@@ -619,6 +744,11 @@ Settings load_settings(const std::string& path) {
 
     // ---- Read and check every field ------------------------------------------
     Settings settings;
+
+    // goal_id: required, an unsigned 64-bit integer (0 .. 2^64 - 1). Any value
+    // of that range is valid, so there is no further range check. It is not
+    // used while generating samples; it only ends up in the schema file.
+    settings.goal_id = get_uint64(fields, "goal_id");
 
     // decay_rate: required, between 0 and 1, both included.
     settings.decay_rate = get_number(fields, "decay_rate", true, 0.0);
@@ -924,19 +1054,23 @@ std::string array_text(const IndexSet& indices) {
     return text;
 }
 
-// Writes the schema: the constant description of the attribute indices. It is
-// the same on every run.
+// Writes the schema: the description of the attribute indices plus the goal
+// this dataset belongs to. For a given goal_id the output is the same on every
+// run.
 //
-//   "x"    named groups of attribute indices (rows, columns, diagonals and
-//          combinations of them). Every group holds ALL three indices
-//          (empty, enemy, friend) of each square involved.
-//   "y"    for every label, the three indices of the square it names.
-//   "args" the list of all labels.
+//   "x"       named groups of attribute indices (rows, columns, diagonals and
+//             combinations of them). Every group holds ALL three indices
+//             (empty, enemy, friend) of each square involved.
+//   "y"       for every label, the three indices of the square it names.
+//   "args"    the list of all labels.
+//   "goal_id" the goal_id from the input file, written as a plain unsigned
+//             integer. It is the only part of the schema that comes from the
+//             input file; everything else is fixed.
 //
 // The groups are computed from the squares instead of being typed in by hand,
 // so they can never disagree with the "3 * square + state" formula, and the
 // no-repetitions rule is enforced automatically by IndexSet.
-void write_schema(std::ostream& out) {
+void write_schema(std::ostream& out, std::uint64_t goal_id) {
     // row[0] is the first row (squares 0, 1, 2), row[1] the second row
     // (squares 3, 4, 5), row[2] the third. col[i] works the same for columns:
     // col[0] holds squares 0, 3, 6; col[1] squares 1, 4, 7; col[2] squares 2, 5, 8.
@@ -1007,7 +1141,14 @@ void write_schema(std::ostream& out) {
         }
         out << "\"" << label_for(s) << "\"";
     }
-    out << "]]\n}\n";
+    out << "]],\n";
+
+    // ---- "goal_id" ------------------------------------------------------------
+    // Written as an integer: std::to_string on a uint64 prints every digit
+    // exactly (no scientific notation, no rounding), so the full range up to
+    // 18446744073709551615 round-trips. Note the comma written after "args"
+    // above: "goal_id" is now the last field, so it has no comma after it.
+    out << "    \"goal_id\": " << std::to_string(goal_id) << "\n}\n";
 }
 
 // =============================================================================
@@ -1055,6 +1196,7 @@ int run(const std::string& input_path) {
 
     // Echo the settings, so the log shows exactly what this run used.
     std::clog << "[info] settings:\n"
+              << "[info]   goal_id             = " << settings.goal_id << "\n"
               << "[info]   decay_rate          = " << format_number(settings.decay_rate) << "\n"
               << "[info]   certainty_threshold = " << format_number(settings.certainty_threshold) << "\n"
               << "[info]   num_samples         = " << settings.num_samples << "\n"
@@ -1093,9 +1235,11 @@ int run(const std::string& input_path) {
         }
     }
 
-    // ---- 3. Write the schema (it is constant), if one was asked for --------
+    // ---- 3. Write the schema, if one was asked for --------------------------
+    // The schema is constant for a given goal_id; the goal_id from the input
+    // file is passed in so that it is written as the schema's "goal_id" field.
     if (settings.has_schema_file) {
-        write_schema(schema_out);
+        write_schema(schema_out, settings.goal_id);
         schema_out.close();  // close() flushes everything to disk
         if (!schema_out) {   // a stream converts to false if any write failed
             std::cerr << "[error] failed while writing '" << settings.schema_file << "'\n";
@@ -1218,6 +1362,7 @@ int run(const std::string& input_path) {
     std::cout << "---------------------------------------------\n"
               << "Haunt summary\n"
               << "---------------------------------------------\n"
+              << "goal_id               : " << settings.goal_id << "\n"
               << "games played          : " << stats.games_played << "\n"
               << "  decisive games      : " << decisive << " ("
               << percent(decisive, stats.games_played) << ")\n"

@@ -3,8 +3,8 @@
 Haunt is a tic-tac-toe **self-play data generator** for
 [PhantomX](#relationship-to-phantomx). Two agents play random games against
 each other, and the moves of the **winning** agent are turned into training
-samples, optionally together with a constant schema file that describes the
-attributes.
+samples, optionally together with a schema file that describes the
+attributes and records the `goal_id` the data was generated for.
 
 - Neither agent has a strategy: each picks an empty square uniformly at random.
 - The agent that moves first is also chosen at random for every game.
@@ -98,7 +98,12 @@ cl /std:c++17 /O2 /EHsc haunt.cpp                       # MSVC (Developer prompt
 
 A quick smoke test checks that the program builds and runs: it generates 100
 samples from a small input file and fails if Haunt exits with an error or does
-not write both output files.
+not write both output files. It also checks that the schema file contains the
+`goal_id` (using the largest possible value, 18446744073709551615, to prove it
+is written without rounding), that a run without a schema file still works,
+and that a missing or invalid `goal_id` (missing, negative, fractional, in
+exponent form, a string, `null`, or above 2^64 - 1) is rejected with exit code
+`1`.
 
 ```sh
 make check                                   # build, then run the test
@@ -148,6 +153,7 @@ A single flat JSON object containing only strings and numbers:
 
 ```json
 {
+  "goal_id":       1,
   "decay_rate":    0.5,
   "certainty_threshold": 0.1,
   "num_samples":   10000,
@@ -159,12 +165,31 @@ A single flat JSON object containing only strings and numbers:
 
 | Key | Required | Type / range | Meaning |
 |-----|----------|--------------|---------|
+| `goal_id` | **yes** | unsigned 64-bit integer, 0 to 18446744073709551615 | Identifies the goal this dataset is generated for. Haunt does not interpret it; it is copied unchanged into the schema file (see [`goal_id`](#goal_id) below) |
 | `decay_rate` | yes | number in [0, 1] | How fast certainty fades into the past (see below) |
 | `certainty_threshold` | no (default `0`) | number in [0, 1) | Samples with a certainty **less than or equal to** this value are discarded; only samples strictly above it are kept. Since the threshold is never negative, a certainty of exactly 0 is always discarded |
 | `num_samples` | yes | whole number >= 1 | Exactly this many samples are written |
 | `max_games` | no (default: no limit) | whole number >= 1 | Safety cap on the total number of games played (draws count too) |
 | `samples_file` | yes | string | Where the samples are written |
 | `schema_file` | no | string or `null` | Where the schema is written. If the field is missing or `null`, no schema file is written and the run continues normally. An empty string is an error, and the path must differ from `samples_file` |
+
+<a id="goal_id"></a>
+**`goal_id`.** A mandatory unsigned 64-bit integer (`uint64`). Haunt does not use
+it while playing games or building samples: it only writes it, as the
+`"goal_id"` field, into the [schema file](#schema-file), so a schema (and the
+samples generated alongside it) can be tied to one goal.
+
+- Any value from `0` to `18446744073709551615` (2^64 - 1) is accepted.
+- Write it as a **plain integer**: no minus sign, decimal point or exponent, and
+  no quotes. `7` is valid; `-7`, `7.0`, `7e0`, `"7"` and `null` are errors.
+  A value above 2^64 - 1 is an error too.
+- The value is read digit for digit, **not** through a floating-point number,
+  so large ids (above 2^53) are never rounded.
+- It is required even when `schema_file` is omitted or `null`, because it is
+  part of every run's configuration. It is always shown in the log and in the
+  final summary.
+- If the field is missing, or invalid, Haunt reports the problem and exits with
+  code `1` before it writes anything.
 
 **Certainty.** The winner's last move has certainty `1`, the winner's
 previous move has `decay_rate`, the one before that `decay_rate^2`, and so on.
@@ -182,6 +207,7 @@ platform) containing:
 
 ```json
 {
+  "goal_id": 1,
   "decay_rate": 0.5,
   "num_samples": 10000,
   "samples_file": "samples.json",
@@ -194,12 +220,15 @@ To skip the schema file, either leave out the `schema_file` line or set it to
 
 ```json
 {
+  "goal_id": 1,
   "decay_rate": 0.5,
   "num_samples": 10000,
   "samples_file": "samples.json",
   "schema_file": null
 }
 ```
+
+`goal_id` stays in the file in both cases; only `schema_file` is optional.
 
 Then run `haunt input.json`. Relative paths in the file are relative to the
 folder you run the program from. Use forward slashes (`/`) in paths inside
@@ -211,8 +240,10 @@ as `\\`.
 Up to two files are produced:
 
 - **Samples file**: different on every run (the dynamic part). Always written.
-- **Schema file**: identical on every run (the static part). Optional: only
-  written when `schema_file` is given in the input file.
+- **Schema file**: the static part. Identical on every run that uses the same
+  `goal_id`, because the `goal_id` is the only value in it that comes from the
+  input file. Optional: only written when `schema_file` is given in the input
+  file.
 
 ### Samples file
 
@@ -255,13 +286,14 @@ The sample is `[certainty, ["square_3"], [2, 4, 6, 9, 14, 16, 18, 21, 24]]`.
 
 ### Schema file
 
+<a id="schema-file"></a>
 Only written when `schema_file` is set (see the input options above). The
 console log says `schema file skipped` and the final summary shows
 `(skipped)` when it is not. A schema path that is given but cannot be written
 (for example, the folder does not exist) is still an error, so a typo is not
 silently ignored.
 
-A JSON object with three parts, written the same way on every run:
+A JSON object with four top-level fields, in this order:
 
 - `x`: named groups of attribute indices (`row_1`..`row_3`, `not_row_1`..`not_row_3`,
   `col_1`..`col_3`, `not_col_1`..`not_col_3`, `diag_1`, `diag_2`,
@@ -269,6 +301,24 @@ A JSON object with three parts, written the same way on every run:
 - `y`: one entry per output square (`square_1`..`square_9`), each listing the
   attribute indices of that square.
 - `args`: the list of the nine square labels, in order.
+- `goal_id`: the `goal_id` from the input file, written as a plain JSON integer
+  (a `uint64`).
+
+Everything except `goal_id` is the same on every run. The end of a schema file
+looks like this (with `"goal_id": 1` in the input):
+
+```json
+    "args": [["square_1", "square_2", "square_3", "square_4", "square_5", "square_6", "square_7", "square_8", "square_9"]],
+    "goal_id": 1
+}
+```
+
+**Reading large ids.** `goal_id` can be larger than 2^53, which is the largest
+range in which a double-precision number (what many JSON libraries use for
+every number, for example JavaScript's `JSON.parse`) represents every integer
+exactly. Haunt writes all digits exactly; a program that reads the schema
+should parse `goal_id` as a 64-bit integer (or as a string of digits) to avoid
+rounding.
 
 ## Console output and exit codes
 
@@ -285,15 +335,18 @@ Unix shells).
 | Code | Meaning |
 |------|---------|
 | `0` | Success |
-| `1` | Error (bad command line, bad input file, files that cannot be written) |
+| `1` | Error (bad command line, bad input file including a missing or invalid `goal_id`, files that cannot be written) |
 | `2` | `max_games` was reached before `num_samples` samples were collected. Whatever was collected is still written |
 
 ## Relationship to PhantomX
 
 The samples file is meant to be used with **PhantomX-learner in offline
-mode**, with the schema file describing the attributes. The schema is constant,
-so you only need to generate it once; later runs can omit `schema_file` (or set
-it to `null`) and keep using the schema you already have.
+mode**, with the schema file describing the attributes and carrying the
+`goal_id`. The schema is constant for a given `goal_id`, so you only need to
+generate it once per goal; later runs with the **same** `goal_id` can omit
+`schema_file` (or set it to `null`) and keep using the schema you already have.
+If you change `goal_id`, generate a new schema so that it carries the new id.
+(`goal_id` must still be present in the input file of every run.)
 
 ## Project layout
 
@@ -323,5 +376,10 @@ won game into samples, writing the output files, and statistics plus `main`.
 - **Windows: no compiler found**: install Visual Studio Build Tools (the
   "Desktop development with C++" workload) or MinGW-w64, then use a fresh
   terminal.
+- **`missing required field "goal_id"`**: add `"goal_id": <whole number>` to the
+  input file. It is mandatory, also when no schema file is written.
+- **`"goal_id" must be a whole number ...`**: write it as plain digits, for
+  example `"goal_id": 42`, without quotes, a sign, a decimal point or an
+  exponent, and no larger than 18446744073709551615.
 - **Exit code 2**: raise `max_games`, or lower `certainty_threshold`, so enough
   samples can be collected.
