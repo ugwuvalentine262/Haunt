@@ -138,11 +138,10 @@
 //              consumers that read JSON numbers as doubles must take care
 //              to read it as a 64-bit integer). It is deliberately the FIRST
 //              field, so it is the first thing a reader of the file sees.
-//   "x"        75 named groups of attribute indices, each tied to ONE state
-//              (empty, enemy or friend): 24 line groups such as "row_1_empty",
-//              24 "not" / combined groups such as "not_row_1_friend", and 27
-//              single-square groups such as "sq_5_empty" (see "THE X GROUPS"
-//              below)
+//   "x"        48 named groups of attribute indices, each tied to ONE state
+//              (empty, enemy or friend): 24 line groups such as "row_1_empty"
+//              and 24 "not" / combined groups such as "not_row_1_friend"
+//              (see "THE X GROUPS" below)
 //   "y"        for every square label, the attribute indices of that square
 //   "args"     the list of the nine square labels, in order
 //
@@ -159,7 +158,7 @@
 // "x", of "y" and of every sample share ONE index space (0..26, see ATTRIBUTE
 // ENCODING above), and the learner simply intersects them.
 //
-// Three kinds of group exist, 75 in total. Every kind is built the same way:
+// Two kinds of group exist, 48 in total. Both are built the same way:
 // pick a SET OF SQUARES, pick a state t, and take the index 3*s + t of every
 // square s in the set. A sample is routed left iff at least one square of the
 // set is in that state.
@@ -193,11 +192,8 @@
 //      left iff at least one square of the set is in that state; "not" only
 //      describes WHICH squares the set covers, it does not negate the state.
 //
-//   3. Square groups, 27 of them. For each square k = 1..9 and each state
-//      there is one group "sq_<k>_<state>" with the single index
-//      3*(k-1) + t. Examples: sq_5_empty = [12], sq_1_friend = [2]. A sample
-//      is routed left on "sq_<k>_<state>" if and only if square k is in that
-//      state.
+// There are deliberately no single-square groups ("sq_<k>_<state>"): they
+// were removed from the schema.
 //
 // WHY WHOLE-SQUARE GROUPS WERE REMOVED
 // An earlier version of the schema had groups such as "row_1" that held ALL
@@ -1113,7 +1109,7 @@ IndexSet indices_of_squares(std::initializer_list<int> squares) {
 }
 
 // The three states in the order of their offsets t = 0, 1, 2. The names are
-// the last part of every "x" group name ("row_1_empty", "sq_5_friend", ...).
+// the last part of every "x" group name ("row_1_empty", "not_row_1_friend", ...).
 constexpr const char* kStateNames[kStatesPerSquare] = {"empty", "enemy", "friend"};
 static_assert(kStateEmpty == 0 && kStateEnemy == 1 && kStateFriend == 2,
               "kStateNames must be listed in the order of the state offsets");
@@ -1123,12 +1119,11 @@ static_assert(kStateEmpty == 0 && kStateEnemy == 1 && kStateFriend == 2,
 constexpr int kLineCount = 8;      // 3 rows, 3 columns, 2 diagonals
 constexpr int kNotSetCount = 6;    // not_row_1..3 and not_col_1..3
 constexpr int kCombinedCount = 2;  // diag_1_not_col_1 and diag_2_not_row_1
-constexpr int kSquareSetCount = kSquares;  // sq_1 .. sq_9
 
 // A named set of board squares (0..8), sorted ascending without repeats.
 // An "x" group is such a set combined with one state.
 struct SquareSet {
-    std::string name;  // "row_1", "not_col_2", "diag_1_not_col_1", "sq_5", ...
+    std::string name;  // "row_1", "not_col_2", "diag_1_not_col_1", ...
     IndexSet squares;  // the squares in the set
 };
 
@@ -1140,11 +1135,10 @@ IndexSet union_of(const IndexSet& a, const IndexSet& b) {
     return normalised(all);
 }
 
-// Builds all 25 sets of squares, in a fixed order:
+// Builds all 16 sets of squares, in a fixed order:
 //   8 lines          row_1, row_2, row_3, col_1, col_2, col_3, diag_1, diag_2
 //   6 "not" sets     not_row_1, not_row_2, not_row_3, not_col_1, not_col_2, not_col_3
 //   2 combined sets  diag_1_not_col_1, diag_2_not_row_1
-//   9 single squares sq_1 .. sq_9
 // Nothing is typed in by hand: the squares come from the row-major numbering
 // (square = 3 * row + column), so
 //   row r      : squares 3r, 3r+1, 3r+2   (row_1 = 0,1,2   row_2 = 3,4,5   row_3 = 6,7,8)
@@ -1202,9 +1196,6 @@ std::vector<SquareSet> make_square_sets() {
     }
     sets.push_back({"diag_1_not_col_1", union_of(diag_1, not_col[0])});
     sets.push_back({"diag_2_not_row_1", union_of(diag_2, not_row[0])});
-    for (int square = 0; square < kSquares; ++square) {
-        sets.push_back({"sq_" + std::to_string(square + 1), IndexSet{square}});
-    }
     return sets;
 }
 
@@ -1214,14 +1205,15 @@ struct Group {
     IndexSet indices;
 };
 
-// Builds all 75 "x" groups, in a fixed order (so the file is byte-identical on
-// every run): the 25 sets of squares from make_square_sets() in their order,
+// Builds all 48 "x" groups, in a fixed order (so the file is byte-identical on
+// every run): the 16 sets of squares from make_square_sets() in their order,
 // and for each set the states empty, enemy, friend. The name of a group is
 // "<set>_<state>" and its indices are 3*s + t for every square s of the set,
 // where t is the state's offset (0 empty, 1 enemy, 2 friend).
 //
 // Examples: row_1 is squares 0, 1, 2, so row_1_empty is [0, 3, 6] and
-// row_1_friend is [2, 5, 8]; sq_5 is square 4, so sq_5_empty is [12].
+// row_1_friend is [2, 5, 8]; not_row_1 is squares 3..8, so not_row_1_friend
+// is [11, 14, 17, 20, 23, 26].
 //
 // Every group is tied to ONE state, so a sample (which holds exactly one
 // state per square) overlaps it only when the board really has that state on
@@ -1246,15 +1238,15 @@ std::vector<Group> make_x_groups() {
 // would silently make the learner find no valid split. These are programming
 // errors (the groups are generated, not read from the user), so a
 // std::logic_error is the right exception; main() catches it and exits with 1.
-//   * there are exactly 75 groups (25 sets of squares times 3 states: 24 line
-//     groups, 24 "not" / combined groups and 27 square groups),
+//   * there are exactly 48 groups (16 sets of squares times 3 states: 24 line
+//     groups and 24 "not" / combined groups),
 //   * every group is non-empty, strictly ascending (so sorted with no
 //     repeats) and every index lies in [0, 26],
 //   * group names are unique,
 //   * no group name equals a key of "y" ("x" and "y" must share no keys).
 void check_x_groups(const std::vector<Group>& groups) {
     constexpr std::size_t kExpectedGroups = static_cast<std::size_t>(
-        (kLineCount + kNotSetCount + kCombinedCount + kSquareSetCount) * kStatesPerSquare);
+        (kLineCount + kNotSetCount + kCombinedCount) * kStatesPerSquare);
     if (groups.size() != kExpectedGroups) {
         throw std::logic_error("schema: expected " + std::to_string(kExpectedGroups) +
                                " x groups, got " + std::to_string(groups.size()));
@@ -1309,9 +1301,9 @@ std::string array_text(const IndexSet& indices) {
 //             integer. It is the FIRST field of the file, and the only part of
 //             the schema that comes from the input file; everything else is
 //             fixed.
-//   "x"       the 75 state-specific groups (24 line groups "<line>_<state>",
-//             24 "not" / combined groups such as "not_row_1_friend", and 27
-//             square groups "sq_<k>_<state>"). The learner routes a
+//   "x"       the 48 state-specific groups (24 line groups "<line>_<state>"
+//             and 24 "not" / combined groups such as "not_row_1_friend").
+//             The learner routes a
 //             sample LEFT when it shares at least one index with the group and
 //             RIGHT otherwise. See "THE X GROUPS" at the top of this file for
 //             the full explanation, and for why a group must never hold all

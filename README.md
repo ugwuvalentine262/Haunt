@@ -107,7 +107,7 @@ exponent form, a string, `null`, or above 2^64 - 1) is rejected with exit code
 
 It also checks the `x` groups of the schema:
 
-- there are exactly 75 groups;
+- there are exactly 48 groups;
 - every group is non-empty, sorted ascending, free of repeats and inside
   0..26, group names are unique, and no group name collides with a `y` key;
 - on a generated dataset of 2000 samples (the test requires at least 1000),
@@ -309,10 +309,9 @@ A JSON object with four top-level fields, in this order:
 
 - `goal_id`: the `goal_id` from the input file, written as a plain JSON integer
   (a `uint64`). It is the **first** field of the file.
-- `x`: 75 named groups of attribute indices, each tied to **one state** (empty,
-  enemy or friend): 24 line groups (`row_1_empty` .. `diag_2_friend`), 24
-  "not" / combined groups (`not_row_1_empty` .. `diag_2_not_row_1_friend`) and
-  27 single-square groups (`sq_1_empty` .. `sq_9_friend`). See
+- `x`: 48 named groups of attribute indices, each tied to **one state** (empty,
+  enemy or friend): 24 line groups (`row_1_empty` .. `diag_2_friend`) and 24
+  "not" / combined groups (`not_row_1_empty` .. `diag_2_not_row_1_friend`). See
   [The `x` groups](#the-x-groups) below.
 - `y`: one entry per output square (`square_1`..`square_9`), each listing the
   attribute indices of that square.
@@ -340,7 +339,7 @@ intersects them: it routes a sample **left** on a group if the sample's index
 list and the group have **at least one index in common**, and **right** if they
 have none.
 
-There are three kinds of group, 75 in total. Each one is a **set of squares**
+There are two kinds of group, 48 in total. Each one is a **set of squares**
 combined with a **state**: its indices are `3*s + t` for every square `s` in the
 set, and a sample is routed left iff at least one square of the set is in that
 state.
@@ -349,7 +348,6 @@ state.
 |------|-------|------|---------|--------------------------------|
 | Line group | 24 | `<line>_<state>` | `3*s + t` for every square `s` on the line | at least one square on the line is in that state |
 | "Not" / combined group | 24 | `<set>_<state>` (see below) | `3*s + t` for every square `s` in the set | at least one square of the set is in that state |
-| Square group | 27 | `sq_<k>_<state>` | the single index `3*(k-1) + t` | square `k` is in that state |
 
 - `<line>` is one of `row_1`, `row_2`, `row_3`, `col_1`, `col_2`, `col_3`,
   `diag_1`, `diag_2`. With squares numbered 0..8 row by row: `row_1` = 0,1,2;
@@ -385,14 +383,11 @@ Examples:
 | `diag_2_enemy` | `[7, 13, 19]` | the opponent has a piece somewhere on the anti-diagonal |
 | `not_row_1_friend` | `[11, 14, 17, 20, 23, 26]` | the player has a piece somewhere in rows 2 and 3 |
 | `diag_1_not_col_1_empty` | `[0, 3, 6, 12, 15, 21, 24]` | some square of the main diagonal or of columns 2 and 3 is empty |
-| `sq_5_empty` | `[12]` | the centre is empty |
-| `sq_1_friend` | `[2]` | the player holds the top-left corner |
 
-All groups are listed in a fixed order, as 25 sets of squares times the three
+All groups are listed in a fixed order, as 16 sets of squares times the three
 states (`empty`, `enemy`, `friend`): the 8 lines (`row_1`, `row_2`, `row_3`,
 `col_1`, `col_2`, `col_3`, `diag_1`, `diag_2`), then `not_row_1`..`not_row_3`,
-`not_col_1`..`not_col_3`, `diag_1_not_col_1`, `diag_2_not_row_1`, then
-`sq_1`..`sq_9`. Every group's
+`not_col_1`..`not_col_3`, `diag_1_not_col_1`, `diag_2_not_row_1`. Every group's
 indices are sorted ascending, without repeats and inside 0..26; group names are
 unique, and no group name equals a key of `y`, so `x` and `y` share no keys.
 Haunt checks these rules before it writes the schema and stops with an error

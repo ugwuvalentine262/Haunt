@@ -20,7 +20,7 @@
 #     (exit code 1) instead of silently generating data.
 #
 # It also checks the "x" groups of the schema (see "THE X GROUPS" in haunt.cpp):
-#   * there are exactly 75 groups (25 sets of squares times 3 states),
+#   * there are exactly 48 groups (16 sets of squares times 3 states),
 #   * every group is non-empty, sorted ascending, free of repeats and inside
 #     [0, 26]; group names are unique and none equals a key of "y",
 #   * on a generated dataset of 2000 samples (at least 1000 are required),
@@ -146,10 +146,10 @@ if(NOT y_count EQUAL 9)
     message(FATAL_ERROR "expected 9 entries in \"y\", found ${y_count}")
 endif()
 
-# Check 1: exactly 75 groups (24 line + 24 "not"/combined + 27 square groups).
+# Check 1: exactly 48 groups (24 line + 24 "not"/combined groups).
 list(LENGTH x_entries x_count)
-if(NOT x_count EQUAL 75)
-    message(FATAL_ERROR "expected 75 groups in \"x\", found ${x_count}")
+if(NOT x_count EQUAL 48)
+    message(FATAL_ERROR "expected 48 groups in \"x\", found ${x_count}")
 endif()
 
 # Check 2: for every group, the indices are non-empty, strictly ascending
@@ -290,7 +290,7 @@ if(NOT degenerate_hit OR degenerate_miss)
         "every sample")
 endif()
 
-# The real check, for each of the 75 groups.
+# The real check, for each of the 48 groups.
 foreach(group_name IN LISTS x_names)
     group_coverage("${group_indices_${group_name}}" group_hit group_miss)
     if(NOT group_hit)
@@ -364,4 +364,4 @@ foreach(bad_value missing -7 7.5 7e0 [=["7"]=] null 18446744073709551616)
     endif()
 endforeach()
 
-message(STATUS "smoke test passed: dataset and schema (with goal_id) generated; 75 valid x groups, each splitting ${sample_count} samples; schema skipped with null; bad goal_id rejected")
+message(STATUS "smoke test passed: dataset and schema (with goal_id) generated; 48 valid x groups, each splitting ${sample_count} samples; schema skipped with null; bad goal_id rejected")
