@@ -105,6 +105,17 @@ and that a missing or invalid `goal_id` (missing, negative, fractional, in
 exponent form, a string, `null`, or above 2^64 - 1) is rejected with exit code
 `1`.
 
+It also checks the `x` groups of the schema:
+
+- there are exactly 75 groups;
+- every group is non-empty, sorted ascending, free of repeats and inside
+  0..26, group names are unique, and no group name collides with a `y` key;
+- on a generated dataset of 2000 samples (the test requires at least 1000),
+  **every group overlaps some sample and misses some other sample**. This
+  guards against the old bug returning, where every group overlapped every
+  sample and the learner could not split anything. A built-in self-test proves
+  that this check really catches such a group.
+
 ```sh
 make check                                   # build, then run the test
 ```
@@ -261,6 +272,7 @@ A JSON array. Each element is one move of a winning player:
 
 ### Attribute encoding
 
+<a id="attribute-encoding"></a>
 There are 27 attribute indices (0 to 26), three per square. For square `s`
 (0 to 8):
 
@@ -297,9 +309,11 @@ A JSON object with four top-level fields, in this order:
 
 - `goal_id`: the `goal_id` from the input file, written as a plain JSON integer
   (a `uint64`). It is the **first** field of the file.
-- `x`: named groups of attribute indices (`row_1`..`row_3`, `not_row_1`..`not_row_3`,
-  `col_1`..`col_3`, `not_col_1`..`not_col_3`, `diag_1`, `diag_2`,
-  `diag_1_not_col_1`, `diag_2_not_row_1`).
+- `x`: 75 named groups of attribute indices, each tied to **one state** (empty,
+  enemy or friend): 24 line groups (`row_1_empty` .. `diag_2_friend`), 24
+  "not" / combined groups (`not_row_1_empty` .. `diag_2_not_row_1_friend`) and
+  27 single-square groups (`sq_1_empty` .. `sq_9_friend`). See
+  [The `x` groups](#the-x-groups) below.
 - `y`: one entry per output square (`square_1`..`square_9`), each listing the
   attribute indices of that square.
 - `args`: the list of the nine square labels, in order.
@@ -311,9 +325,93 @@ file looks like this (with `"goal_id": 1` in the input):
 {
     "goal_id": 1,
     "x": {
-        "row_1": [0, 1, 2, 3, 4, 5, 6, 7, 8],
+        "row_1_empty": [0, 3, 6],
+        "row_1_enemy": [1, 4, 7],
+        "row_1_friend": [2, 5, 8],
         ...
 ```
+
+#### The `x` groups
+
+<a id="the-x-groups"></a>
+The indices of `x`, of `y` and of every sample share **one** index space
+(0 to 26, see [Attribute encoding](#attribute-encoding)). PhantomX-learner
+intersects them: it routes a sample **left** on a group if the sample's index
+list and the group have **at least one index in common**, and **right** if they
+have none.
+
+There are three kinds of group, 75 in total. Each one is a **set of squares**
+combined with a **state**: its indices are `3*s + t` for every square `s` in the
+set, and a sample is routed left iff at least one square of the set is in that
+state.
+
+| Kind | Count | Name | Indices | A sample is routed left iff... |
+|------|-------|------|---------|--------------------------------|
+| Line group | 24 | `<line>_<state>` | `3*s + t` for every square `s` on the line | at least one square on the line is in that state |
+| "Not" / combined group | 24 | `<set>_<state>` (see below) | `3*s + t` for every square `s` in the set | at least one square of the set is in that state |
+| Square group | 27 | `sq_<k>_<state>` | the single index `3*(k-1) + t` | square `k` is in that state |
+
+- `<line>` is one of `row_1`, `row_2`, `row_3`, `col_1`, `col_2`, `col_3`,
+  `diag_1`, `diag_2`. With squares numbered 0..8 row by row: `row_1` = 0,1,2;
+  `row_2` = 3,4,5; `row_3` = 6,7,8; `col_1` = 0,3,6; `col_2` = 1,4,7;
+  `col_3` = 2,5,8; `diag_1` = 0,4,8; `diag_2` = 2,4,6.
+- `<set>` of the "not" / combined groups is one of eight sets of squares (the
+  state-specific versions of the groups the schema had before):
+
+  | Set | Squares |
+  |-----|---------|
+  | `not_row_1` | rows 2 and 3: 3,4,5,6,7,8 |
+  | `not_row_2` | rows 1 and 3: 0,1,2,6,7,8 |
+  | `not_row_3` | rows 1 and 2: 0,1,2,3,4,5 |
+  | `not_col_1` | columns 2 and 3: 1,2,4,5,7,8 |
+  | `not_col_2` | columns 1 and 3: 0,2,3,5,6,8 |
+  | `not_col_3` | columns 1 and 2: 0,1,3,4,6,7 |
+  | `diag_1_not_col_1` | `diag_1` plus `not_col_1`: 0,1,2,4,5,7,8 |
+  | `diag_2_not_row_1` | `diag_2` plus `not_row_1`: 2,3,4,5,6,7,8 |
+
+  "Not" only says which squares the set covers. It does **not** negate the
+  state: `not_row_1_friend` is true when a friend piece is on any square of
+  rows 2 and 3. To ask the opposite of a group, use its right branch.
+- `<state>` is one of `empty` (`t` = 0), `enemy` (`t` = 1) or `friend` (`t` = 2).
+- `k` is the square number 1..9, the same numbering as the labels
+  `square_1`..`square_9` (so square `k` is board position `k - 1`).
+
+Examples:
+
+| Group | Indices | Meaning |
+|-------|---------|---------|
+| `row_1_empty` | `[0, 3, 6]` | some square in the top row is empty |
+| `col_2_friend` | `[5, 14, 23]` | the player has a piece somewhere in the middle column |
+| `diag_2_enemy` | `[7, 13, 19]` | the opponent has a piece somewhere on the anti-diagonal |
+| `not_row_1_friend` | `[11, 14, 17, 20, 23, 26]` | the player has a piece somewhere in rows 2 and 3 |
+| `diag_1_not_col_1_empty` | `[0, 3, 6, 12, 15, 21, 24]` | some square of the main diagonal or of columns 2 and 3 is empty |
+| `sq_5_empty` | `[12]` | the centre is empty |
+| `sq_1_friend` | `[2]` | the player holds the top-left corner |
+
+All groups are listed in a fixed order, as 25 sets of squares times the three
+states (`empty`, `enemy`, `friend`): the 8 lines (`row_1`, `row_2`, `row_3`,
+`col_1`, `col_2`, `col_3`, `diag_1`, `diag_2`), then `not_row_1`..`not_row_3`,
+`not_col_1`..`not_col_3`, `diag_1_not_col_1`, `diag_2_not_row_1`, then
+`sq_1`..`sq_9`. Every group's
+indices are sorted ascending, without repeats and inside 0..26; group names are
+unique, and no group name equals a key of `y`, so `x` and `y` share no keys.
+Haunt checks these rules before it writes the schema and stops with an error
+if one is broken.
+
+**Why a group never holds all three states of a square.** Earlier versions of
+the schema had groups such as `row_1` or `not_row_1` (the "not" groups are back,
+but now one per state) that listed the empty,
+enemy **and** friend index of every square they covered. A sample contains
+exactly one of `3s`, `3s+1`, `3s+2` for every square `s`, so every sample
+overlapped every such group. Nothing was ever routed right, no split separated
+any samples, and the learner found no valid split (all scores were 0). A group
+is only useful when some samples overlap it and others do not, so each group
+is tied to a single state. The smoke test checks this on a generated dataset
+(see [Test](#test)).
+
+`y` is different on purpose: each `y` entry (`square_1`..`square_9`) lists all
+three indices of its square, because it names the move, it is not a test on
+the board.
 
 **Reading large ids.** `goal_id` can be larger than 2^53, which is the largest
 range in which a double-precision number (what many JSON libraries use for

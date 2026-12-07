@@ -138,14 +138,76 @@
 //              consumers that read JSON numbers as doubles must take care
 //              to read it as a 64-bit integer). It is deliberately the FIRST
 //              field, so it is the first thing a reader of the file sees.
-//   "x"        named groups of attribute indices (rows, columns, diagonals
-//              and combinations of them)
+//   "x"        75 named groups of attribute indices, each tied to ONE state
+//              (empty, enemy or friend): 24 line groups such as "row_1_empty",
+//              24 "not" / combined groups such as "not_row_1_friend", and 27
+//              single-square groups such as "sq_5_empty" (see "THE X GROUPS"
+//              below)
 //   "y"        for every square label, the attribute indices of that square
 //   "args"     the list of the nine square labels, in order
 //
 // Everything except "goal_id" is the same on every run. "goal_id" is the only
 // part that depends on the input file, so two runs with the same goal_id
 // write byte-identical schema files.
+//
+//
+// THE X GROUPS
+// ------------
+// How the learner uses a group: it looks at one sample at a time and routes
+// the sample LEFT if the sample's index list (sample.x) and the group have at
+// least one index in common, and RIGHT if they have none. The indices of
+// "x", of "y" and of every sample share ONE index space (0..26, see ATTRIBUTE
+// ENCODING above), and the learner simply intersects them.
+//
+// Three kinds of group exist, 75 in total. Every kind is built the same way:
+// pick a SET OF SQUARES, pick a state t, and take the index 3*s + t of every
+// square s in the set. A sample is routed left iff at least one square of the
+// set is in that state.
+//
+//   1. Line groups, 24 of them. For each of the 8 lines
+//          row_1, row_2, row_3, col_1, col_2, col_3, diag_1, diag_2
+//      and each of the 3 states {empty, enemy, friend} there is one group
+//      called "<line>_<state>", for example "row_1_empty". Its indices are
+//      3*s + t for every square s on the line, where t is 0 (empty),
+//      1 (enemy) or 2 (friend). Examples:
+//          row_1_empty  = [0, 3, 6]      (squares 0, 1, 2, all "empty" indices)
+//          col_2_friend = [5, 14, 23]    (squares 1, 4, 7, all "friend" indices)
+//          diag_2_enemy = [7, 13, 19]    (squares 2, 4, 6, all "enemy" indices)
+//      A sample is routed left on "<line>_<state>" if and only if AT LEAST ONE
+//      square on that line is in that state. For example "row_1_friend" asks
+//      "does the player already hold a piece somewhere in the top row?".
+//
+//   2. "Not" and combined groups, 24 of them. They are the state-specific
+//      versions of the groups the schema had before (not_row_1 ... and so on):
+//          not_row_<i>       all squares of the rows other than row i
+//                            (not_row_1 = rows 2 and 3 = squares 3..8)
+//          not_col_<i>       all squares of the columns other than column i
+//          diag_1_not_col_1  diag_1 together with not_col_1
+//                            (squares 0, 4, 8 plus columns 2 and 3)
+//          diag_2_not_row_1  diag_2 together with not_row_1
+//                            (squares 2, 4, 6 plus rows 2 and 3)
+//      That is 3 + 3 + 2 = 8 sets of squares. Each is combined with each of
+//      the 3 states, giving the group names "<set>_<state>", for example
+//      "not_row_1_friend" = [11, 14, 17, 20, 23, 26] and
+//      "diag_1_not_col_1_empty" = [0, 3, 6, 12, 15, 21, 24]. A sample is routed
+//      left iff at least one square of the set is in that state; "not" only
+//      describes WHICH squares the set covers, it does not negate the state.
+//
+//   3. Square groups, 27 of them. For each square k = 1..9 and each state
+//      there is one group "sq_<k>_<state>" with the single index
+//      3*(k-1) + t. Examples: sq_5_empty = [12], sq_1_friend = [2]. A sample
+//      is routed left on "sq_<k>_<state>" if and only if square k is in that
+//      state.
+//
+// WHY WHOLE-SQUARE GROUPS WERE REMOVED
+// An earlier version of the schema had groups such as "row_1" that held ALL
+// THREE indices (empty, enemy, friend) of every square they covered. That
+// cannot work. Every sample lists exactly one of {3s, 3s+1, 3s+2} for every
+// square s, so every sample overlaps every such group. Nothing was ever routed
+// right, no split could separate any samples, and the learner found no valid
+// split (every score was 0). A group is only useful when some samples overlap
+// it and others do not, so every group must be tied to a single state. The
+// smoke test (tests/smoke.cmake) checks this property on a generated dataset.
 //
 //
 // EXIT CODES
@@ -179,7 +241,7 @@
 // ---- Standard library headers ------------------------------------------------
 // Each #include pulls in a piece of the C++ standard library. They are listed
 // alphabetically, with a note on what this program needs from each one.
-#include <algorithm>    // std::sort, std::unique, std::set_union, std::reverse, std::min
+#include <algorithm>    // std::sort, std::unique, std::reverse, std::min
 #include <array>        // std::array: a fixed-size array that knows its own size
 #include <chrono>       // clocks and durations, used for progress reports and timing
 #include <cmath>        // std::floor, std::isfinite, std::round
@@ -188,8 +250,9 @@
 #include <cstdlib>      // std::strtod: converting text into numbers
 #include <fstream>      // std::ifstream / std::ofstream: reading and writing files
 #include <iostream>     // std::cout, std::cerr, std::clog
-#include <iterator>     // std::back_inserter
+#include <initializer_list>  // std::initializer_list (the {a, b, c} argument lists)
 #include <map>          // std::map: key -> value lookup table
+#include <set>          // std::set: used to check that group names are unique
 #include <random>       // random number generation
 #include <sstream>      // std::ostringstream: building text in memory
 #include <stdexcept>    // std::runtime_error, std::logic_error
@@ -1012,34 +1075,217 @@ void write_sample(std::ostream& out, const Sample& sample, bool first) {
     out << "]]";
 }
 
-// A sorted list of attribute indices without repetitions. Keeping lists
-// sorted and free of repeats is exactly what the schema file requires, and it
-// is also what std::set_union below needs as input.
+// A sorted list of attribute indices without repetitions. The schema file
+// requires every group to be kept this way.
 using IndexSet = std::vector<int>;
 
-// All attribute indices (empty, enemy and friend) of the given squares.
-// Example: indices_of_squares({0, 4}) gives [0, 1, 2, 12, 13, 14].
-IndexSet indices_of_squares(std::initializer_list<int> squares) {
-    IndexSet indices;
-    for (int square : squares) {
-        for (int state = 0; state < kStatesPerSquare; ++state) {
-            indices.push_back(kStatesPerSquare * square + state);
-        }
-    }
-    // Sort, and remove repeats (std::unique moves repeats to the end and
-    // returns where they start; erase then cuts them off).
+// Sorts an index list and removes repeats (std::unique moves repeats to the
+// end and returns where they start; erase then cuts them off). Every group
+// goes through this function, so the "sorted, no repeats" rule of the schema
+// is enforced in one place.
+IndexSet normalised(IndexSet indices) {
     std::sort(indices.begin(), indices.end());
     indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
     return indices;
 }
 
-// The union of two index sets: every index that is in at least one of them,
-// each only once, sorted. Example: union_of([0, 1, 2], [2, 3]) -> [0, 1, 2, 3].
+// The attribute index of "square s is in state t": 3*s + t. This is THE
+// formula of the encoding (see "ATTRIBUTE ENCODING" at the top). Every group
+// below is built from it, so the groups can never disagree with the indices
+// that the samples contain.
+constexpr int attribute_index(int square, int state) {
+    return kStatesPerSquare * square + state;
+}
+
+// All attribute indices (empty, enemy and friend) of the given squares.
+// This is only used for "y", where a label names ALL three indices of its
+// square. It must NOT be used for "x" groups (see "WHY WHOLE-SQUARE GROUPS
+// WERE REMOVED" at the top of this file).
+// Example: indices_of_squares({0, 4}) gives [0, 1, 2, 12, 13, 14].
+IndexSet indices_of_squares(std::initializer_list<int> squares) {
+    IndexSet indices;
+    for (int square : squares) {
+        for (int state = 0; state < kStatesPerSquare; ++state) {
+            indices.push_back(attribute_index(square, state));
+        }
+    }
+    return normalised(indices);
+}
+
+// The three states in the order of their offsets t = 0, 1, 2. The names are
+// the last part of every "x" group name ("row_1_empty", "sq_5_friend", ...).
+constexpr const char* kStateNames[kStatesPerSquare] = {"empty", "enemy", "friend"};
+static_assert(kStateEmpty == 0 && kStateEnemy == 1 && kStateFriend == 2,
+              "kStateNames must be listed in the order of the state offsets");
+
+// How many sets of squares of each kind the schema uses (see make_square_sets).
+// A set of squares times the three states gives the groups of the schema.
+constexpr int kLineCount = 8;      // 3 rows, 3 columns, 2 diagonals
+constexpr int kNotSetCount = 6;    // not_row_1..3 and not_col_1..3
+constexpr int kCombinedCount = 2;  // diag_1_not_col_1 and diag_2_not_row_1
+constexpr int kSquareSetCount = kSquares;  // sq_1 .. sq_9
+
+// A named set of board squares (0..8), sorted ascending without repeats.
+// An "x" group is such a set combined with one state.
+struct SquareSet {
+    std::string name;  // "row_1", "not_col_2", "diag_1_not_col_1", "sq_5", ...
+    IndexSet squares;  // the squares in the set
+};
+
+// The union of two sets of squares: every square in at least one of them,
+// each only once, sorted. Example: [0, 4, 8] united with [1, 2] -> [0, 1, 2, 4, 8].
 IndexSet union_of(const IndexSet& a, const IndexSet& b) {
-    IndexSet result;
-    std::set_union(a.begin(), a.end(), b.begin(), b.end(),
-                   std::back_inserter(result));
-    return result;
+    IndexSet all = a;
+    all.insert(all.end(), b.begin(), b.end());
+    return normalised(all);
+}
+
+// Builds all 25 sets of squares, in a fixed order:
+//   8 lines          row_1, row_2, row_3, col_1, col_2, col_3, diag_1, diag_2
+//   6 "not" sets     not_row_1, not_row_2, not_row_3, not_col_1, not_col_2, not_col_3
+//   2 combined sets  diag_1_not_col_1, diag_2_not_row_1
+//   9 single squares sq_1 .. sq_9
+// Nothing is typed in by hand: the squares come from the row-major numbering
+// (square = 3 * row + column), so
+//   row r      : squares 3r, 3r+1, 3r+2   (row_1 = 0,1,2   row_2 = 3,4,5   row_3 = 6,7,8)
+//   column c   : squares c, c+3, c+6      (col_1 = 0,3,6   col_2 = 1,4,7   col_3 = 2,5,8)
+//   diagonal 1 : squares 4i for i = 0..2  (0, 4, 8)
+//   diagonal 2 : squares 2 + 2i           (2, 4, 6)
+//   not_row_i  : the squares of every row except row i (union of the other rows)
+//   not_col_i  : the squares of every column except column i
+//   diag_1_not_col_1 : union of diag_1 and not_col_1
+//   diag_2_not_row_1 : union of diag_2 and not_row_1
+std::vector<SquareSet> make_square_sets() {
+    // ---- the 8 lines ------------------------------------------------------------
+    IndexSet row[3];
+    IndexSet col[3];
+    IndexSet diag_1;
+    IndexSet diag_2;
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            row[i].push_back(3 * i + j);  // row i, column j
+            col[i].push_back(i + 3 * j);  // column i, row j
+        }
+        diag_1.push_back(4 * i);
+        diag_2.push_back(2 + 2 * i);
+    }
+
+    // ---- the "not" sets: everything except one row / one column ---------------
+    // not_row[i] is the union of the two rows that are not row i; not_col[i]
+    // works the same for columns.
+    IndexSet not_row[3];
+    IndexSet not_col[3];
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            if (j != i) {
+                not_row[i] = union_of(not_row[i], row[j]);
+                not_col[i] = union_of(not_col[i], col[j]);
+            }
+        }
+    }
+
+    // ---- put the sets in their fixed order ---------------------------------------
+    std::vector<SquareSet> sets;
+    for (int i = 0; i < 3; ++i) {
+        sets.push_back({"row_" + std::to_string(i + 1), row[i]});
+    }
+    for (int i = 0; i < 3; ++i) {
+        sets.push_back({"col_" + std::to_string(i + 1), col[i]});
+    }
+    sets.push_back({"diag_1", diag_1});
+    sets.push_back({"diag_2", diag_2});
+    for (int i = 0; i < 3; ++i) {
+        sets.push_back({"not_row_" + std::to_string(i + 1), not_row[i]});
+    }
+    for (int i = 0; i < 3; ++i) {
+        sets.push_back({"not_col_" + std::to_string(i + 1), not_col[i]});
+    }
+    sets.push_back({"diag_1_not_col_1", union_of(diag_1, not_col[0])});
+    sets.push_back({"diag_2_not_row_1", union_of(diag_2, not_row[0])});
+    for (int square = 0; square < kSquares; ++square) {
+        sets.push_back({"sq_" + std::to_string(square + 1), IndexSet{square}});
+    }
+    return sets;
+}
+
+// One named group of the schema's "x" object.
+struct Group {
+    std::string name;
+    IndexSet indices;
+};
+
+// Builds all 75 "x" groups, in a fixed order (so the file is byte-identical on
+// every run): the 25 sets of squares from make_square_sets() in their order,
+// and for each set the states empty, enemy, friend. The name of a group is
+// "<set>_<state>" and its indices are 3*s + t for every square s of the set,
+// where t is the state's offset (0 empty, 1 enemy, 2 friend).
+//
+// Examples: row_1 is squares 0, 1, 2, so row_1_empty is [0, 3, 6] and
+// row_1_friend is [2, 5, 8]; sq_5 is square 4, so sq_5_empty is [12].
+//
+// Every group is tied to ONE state, so a sample (which holds exactly one
+// state per square) overlaps it only when the board really has that state on
+// one of the group's squares. This is what makes the groups usable for
+// splitting, unlike the old whole-square groups.
+std::vector<Group> make_x_groups() {
+    std::vector<Group> groups;
+    for (const SquareSet& set : make_square_sets()) {
+        for (int state = 0; state < kStatesPerSquare; ++state) {
+            IndexSet indices;
+            for (int square : set.squares) {
+                indices.push_back(attribute_index(square, state));
+            }
+            groups.push_back({set.name + "_" + kStateNames[state], normalised(indices)});
+        }
+    }
+    return groups;
+}
+
+// Checks the rules the schema loader and the learner rely on. If one of them
+// is broken, the program stops with an error instead of writing a schema that
+// would silently make the learner find no valid split. These are programming
+// errors (the groups are generated, not read from the user), so a
+// std::logic_error is the right exception; main() catches it and exits with 1.
+//   * there are exactly 75 groups (25 sets of squares times 3 states: 24 line
+//     groups, 24 "not" / combined groups and 27 square groups),
+//   * every group is non-empty, strictly ascending (so sorted with no
+//     repeats) and every index lies in [0, 26],
+//   * group names are unique,
+//   * no group name equals a key of "y" ("x" and "y" must share no keys).
+void check_x_groups(const std::vector<Group>& groups) {
+    constexpr std::size_t kExpectedGroups = static_cast<std::size_t>(
+        (kLineCount + kNotSetCount + kCombinedCount + kSquareSetCount) * kStatesPerSquare);
+    if (groups.size() != kExpectedGroups) {
+        throw std::logic_error("schema: expected " + std::to_string(kExpectedGroups) +
+                               " x groups, got " + std::to_string(groups.size()));
+    }
+
+    std::set<std::string> names;
+    for (const Group& group : groups) {
+        if (!names.insert(group.name).second) {
+            throw std::logic_error("schema: duplicate x group name '" + group.name + "'");
+        }
+        for (int s = 0; s < kSquares; ++s) {
+            if (group.name == label_for(s)) {
+                throw std::logic_error("schema: x group '" + group.name +
+                                       "' has the same name as a y key");
+            }
+        }
+        if (group.indices.empty()) {
+            throw std::logic_error("schema: x group '" + group.name + "' is empty");
+        }
+        for (std::size_t i = 0; i < group.indices.size(); ++i) {
+            const int index = group.indices[i];
+            if (index < 0 || index >= kSquares * kStatesPerSquare) {
+                throw std::logic_error("schema: x group '" + group.name +
+                                       "' has an index outside [0, 26]");
+            }
+            if (i > 0 && group.indices[i - 1] >= index) {
+                throw std::logic_error("schema: x group '" + group.name +
+                                       "' is not strictly ascending");
+            }
+        }
+    }
 }
 
 // Writes an index set as JSON text, for example "[0, 1, 2]".
@@ -1063,59 +1309,25 @@ std::string array_text(const IndexSet& indices) {
 //             integer. It is the FIRST field of the file, and the only part of
 //             the schema that comes from the input file; everything else is
 //             fixed.
-//   "x"       named groups of attribute indices (rows, columns, diagonals and
-//             combinations of them). Every group holds ALL three indices
-//             (empty, enemy, friend) of each square involved.
-//   "y"       for every label, the three indices of the square it names.
+//   "x"       the 75 state-specific groups (24 line groups "<line>_<state>",
+//             24 "not" / combined groups such as "not_row_1_friend", and 27
+//             square groups "sq_<k>_<state>"). The learner routes a
+//             sample LEFT when it shares at least one index with the group and
+//             RIGHT otherwise. See "THE X GROUPS" at the top of this file for
+//             the full explanation, and for why a group must never hold all
+//             three states of a square.
+//   "y"       for every label, the three indices of the square it names. (All
+//             three states ARE wanted here: "y" names the move, it is not a
+//             test on the board.)
 //   "args"    the list of all labels.
 //
-// The groups are computed from the squares instead of being typed in by hand,
-// so they can never disagree with the "3 * square + state" formula, and the
-// no-repetitions rule is enforced automatically by IndexSet.
+// The groups are computed from the squares, sets and states instead of being
+// typed in by hand (see make_x_groups), so they can never disagree with the
+// "3 * square + state" formula. They are validated before anything is written.
 void write_schema(std::ostream& out, std::uint64_t goal_id) {
-    // row[0] is the first row (squares 0, 1, 2), row[1] the second row
-    // (squares 3, 4, 5), row[2] the third. col[i] works the same for columns:
-    // col[0] holds squares 0, 3, 6; col[1] squares 1, 4, 7; col[2] squares 2, 5, 8.
-    IndexSet row[3];
-    IndexSet col[3];
-    for (int i = 0; i < 3; ++i) {
-        row[i] = indices_of_squares({3 * i, 3 * i + 1, 3 * i + 2});
-        col[i] = indices_of_squares({i, i + 3, i + 6});
-    }
-
-    // "not_row_1" means "rows 2 and 3", "not_row_2" means "rows 1 and 3" and
-    // so on. The same goes for columns.
-    const IndexSet not_row[3] = {union_of(row[1], row[2]),
-                                 union_of(row[0], row[2]),
-                                 union_of(row[0], row[1])};
-    const IndexSet not_col[3] = {union_of(col[1], col[2]),
-                                 union_of(col[0], col[2]),
-                                 union_of(col[0], col[1])};
-
-    // The two diagonals: squares 0, 4, 8 and squares 2, 4, 6.
-    const IndexSet diag_1 = indices_of_squares({0, 4, 8});
-    const IndexSet diag_2 = indices_of_squares({2, 4, 6});
-
-    // The groups of "x", in the order they are written. Each entry is a pair:
-    // the group's name and its attribute indices.
-    const std::vector<std::pair<std::string, IndexSet>> groups = {
-        {"row_1", row[0]},
-        {"row_2", row[1]},
-        {"row_3", row[2]},
-        {"not_row_1", not_row[0]},
-        {"not_row_2", not_row[1]},
-        {"not_row_3", not_row[2]},
-        {"col_1", col[0]},
-        {"col_2", col[1]},
-        {"col_3", col[2]},
-        {"not_col_1", not_col[0]},
-        {"not_col_2", not_col[1]},
-        {"not_col_3", not_col[2]},
-        {"diag_1", diag_1},
-        {"diag_2", diag_2},
-        {"diag_1_not_col_1", union_of(diag_1, not_col[0])},
-        {"diag_2_not_row_1", union_of(diag_2, not_row[0])},
-    };
+    // The groups, in their fixed order, checked against the schema rules.
+    const std::vector<Group> groups = make_x_groups();
+    check_x_groups(groups);
 
     // ---- "goal_id" ------------------------------------------------------------
     // The first field of the file. It is written as an integer: std::to_string
@@ -1125,12 +1337,13 @@ void write_schema(std::ostream& out, std::uint64_t goal_id) {
     out << "{\n    \"goal_id\": " << std::to_string(goal_id) << ",\n";
 
     // ---- "x" ------------------------------------------------------------------
+    // One group per line, for example   "row_1_empty": [0, 3, 6]
     out << "    \"x\": {\n";
     for (std::size_t i = 0; i < groups.size(); ++i) {
         // Every line ends with a comma except the last one (JSON does not
         // allow a comma after the last element).
-        out << "        \"" << groups[i].first << "\": "
-            << array_text(groups[i].second)
+        out << "        \"" << groups[i].name << "\": "
+            << array_text(groups[i].indices)
             << (i + 1 < groups.size() ? ",\n" : "\n");
     }
 
